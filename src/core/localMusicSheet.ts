@@ -22,15 +22,32 @@ const localSheetStateMapper = new StateMapper(() => localSheet);
 export async function setup() {
     const sheet = await getStorage(StorageKeys.LocalMusicSheet);
     if (sheet) {
-        let validSheet: IMusic.IMusicItem[] = [];
-        for (let musicItem of sheet) {
-            const localPath = getLocalPath(musicItem);
-            // USB 路径跳过存在性校验，避免 U 盘拔出后音乐被误删
-            const isUsbPath =
-                localPath?.startsWith("/storage/usb") ||
-                localPath?.startsWith("/mnt/usb");
-            if (localPath && (isUsbPath || (await exists(localPath)))) {
-                validSheet.push(musicItem);
+        // 分批并行校验文件是否存在：原实现逐首串行 await exists，
+        // 本地音乐较多时（数百首）启动会被拖慢数秒
+        const validSheet: IMusic.IMusicItem[] = [];
+        const BATCH_SIZE = 64;
+        for (let i = 0; i < sheet.length; i += BATCH_SIZE) {
+            const chunk = sheet.slice(i, i + BATCH_SIZE);
+            const results = await Promise.all(
+                chunk.map(async (musicItem: IMusic.IMusicItem) => {
+                    const localPath = getLocalPath(musicItem);
+                    if (!localPath) {
+                        return null;
+                    }
+                    // USB 路径跳过存在性校验，避免 U 盘拔出后音乐被误删
+                    const isUsbPath =
+                        localPath.startsWith("/storage/usb") ||
+                        localPath.startsWith("/mnt/usb");
+                    if (isUsbPath) {
+                        return musicItem;
+                    }
+                    return (await exists(localPath)) ? musicItem : null;
+                }),
+            );
+            for (let j = 0; j < results.length; ++j) {
+                if (results[j]) {
+                    validSheet.push(results[j] as IMusic.IMusicItem);
+                }
             }
         }
         if (validSheet.length !== sheet.length) {

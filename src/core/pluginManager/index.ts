@@ -99,15 +99,17 @@ class PluginManager implements IPluginManager, IInjectable {
             const pluginsFileItems = await readDir(pathConst.pluginPath);
             const allPlugins: Array<Plugin> = [];
 
-
-            for (let i = 0; i < pluginsFileItems.length; ++i) {
-                const pluginFileItem = pluginsFileItems[i];
-                trace("初始化插件", pluginFileItem);
-                if (
+            // 先筛出插件文件，再并行读取：原实现逐个 readFile + 创建实例，
+            // 插件较多或插件体积较大时启动明显变慢
+            const pluginFiles = pluginsFileItems.filter(
+                pluginFileItem =>
                     pluginFileItem.isFile() &&
                     (pluginFileItem.name?.endsWith?.(".js") ||
-                        pluginFileItem.path?.endsWith?.(".js"))
-                ) {
+                        pluginFileItem.path?.endsWith?.(".js")),
+            );
+            const loadedPlugins = await Promise.all(
+                pluginFiles.map(async pluginFileItem => {
+                    trace("初始化插件", pluginFileItem);
                     // 如果存在缓存信息
                     let plugin: Plugin;
                     let isLazyLoad = false;
@@ -118,7 +120,9 @@ class PluginManager implements IPluginManager, IInjectable {
                         pluginCacheStore.contains(pluginFileItem.path)
                     ) {
                         isLazyLoad = true;
-                        const lazyProps = safeParse(pluginCacheStore.getString(pluginFileItem.path));
+                        const lazyProps = safeParse(
+                            pluginCacheStore.getString(pluginFileItem.path),
+                        );
                         lazyProps.loadFuncCode = async () =>
                             await readFile(pluginFileItem.path, "utf8");
                         plugin = new Plugin(
@@ -133,17 +137,21 @@ class PluginManager implements IPluginManager, IInjectable {
                         );
                         plugin = new Plugin(funcCode, pluginFileItem.path);
                     }
+                    return { plugin, isLazyLoad };
+                }),
+            );
 
-                    const _pluginIndex = allPlugins.findIndex(
-                        p => p.hash === plugin.hash,
-                    );
-                    if (_pluginIndex !== -1) {
-                        // 重复插件，直接忽略
-                        continue;
-                    }
-                    if (plugin.state === PluginState.Mounted || isLazyLoad) {
-                        allPlugins.push(plugin);
-                    }
+            for (let i = 0; i < loadedPlugins.length; ++i) {
+                const { plugin, isLazyLoad } = loadedPlugins[i];
+                const _pluginIndex = allPlugins.findIndex(
+                    p => p.hash === plugin.hash,
+                );
+                if (_pluginIndex !== -1) {
+                    // 重复插件，直接忽略
+                    continue;
+                }
+                if (plugin.state === PluginState.Mounted || isLazyLoad) {
+                    allPlugins.push(plugin);
                 }
             }
 
@@ -157,6 +165,10 @@ class PluginManager implements IPluginManager, IInjectable {
                     if (plugin.state === PluginState.Initializing) {
                         await plugin.ensureMounted();
                         this.updatePluginCache(plugin);
+                    }
+                    // 逐个挂载之间让出主线程，避免启动后整体卡顿
+                    if (i < allPlugins.length - 1) {
+                        await delay(50, false);
                     }
                 }
             });

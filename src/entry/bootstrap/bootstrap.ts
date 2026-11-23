@@ -15,6 +15,7 @@ import Theme from "@/core/theme";
 import TrackPlayer from "@/core/trackPlayer";
 import NativeUtils from "@/native/utils";
 import { checkAndCreateDir } from "@/utils/fileUtils";
+import delay from "@/utils/delay";
 import { errorLog, trace } from "@/utils/log";
 import { IPerfLogger, perfLogger } from "@/utils/perfLogger";
 import PersistStatus from "@/utils/persistStatus";
@@ -134,9 +135,16 @@ async function bootstrapImpl() {
         }
     });
 
-    await LocalMusicSheet.setup();
-    trace("本地音乐初始化完成");
-    logger.mark("本地音乐初始化完成");
+    // 本地音乐不阻塞首屏：文件存在性校验较耗时（尤其本地曲库大时），
+    // 改为后台加载，加载完成后通过 stateMapper 通知界面刷新
+    LocalMusicSheet.setup()
+        .then(() => {
+            trace("本地音乐初始化完成");
+            logger.mark("本地音乐初始化完成");
+        })
+        .catch(e => {
+            errorLog("本地音乐初始化失败", e?.message ?? e);
+        });
 
     Theme.setup();
     trace("主题初始化完成");
@@ -225,24 +233,31 @@ export async function initTrackPlayer(logger?: IPerfLogger) {
 
 /** 不需要阻塞的 */
 async function extraMakeup() {
-    // 自动更新
-    try {
-        if (Config.getConfig("basic.autoUpdatePlugin")) {
-            const lastUpdated = PersistStatus.get("app.pluginUpdateTime") || 0;
-            const now = Date.now();
-            if (Math.abs(now - lastUpdated) > 86400000) {
-                PersistStatus.set("app.pluginUpdateTime", now);
-                const plugins = PluginManager.getEnabledPlugins();
-                for (let i = 0; i < plugins.length; ++i) {
-                    const srcUrl = plugins[i].instance.srcUrl;
-                    if (srcUrl) {
-                        // 静默失败
-                        await PluginManager.installPluginFromUrl(srcUrl).catch(emptyFunction);
+    // 自动更新：延后执行，避免启动后立即下载插件抢占网络与主线程
+    delay(15_000, false)
+        .then(async () => {
+            try {
+                if (Config.getConfig("basic.autoUpdatePlugin")) {
+                    const lastUpdated =
+                        PersistStatus.get("app.pluginUpdateTime") || 0;
+                    const now = Date.now();
+                    if (Math.abs(now - lastUpdated) > 86400000) {
+                        PersistStatus.set("app.pluginUpdateTime", now);
+                        const plugins = PluginManager.getEnabledPlugins();
+                        for (let i = 0; i < plugins.length; ++i) {
+                            const srcUrl = plugins[i].instance.srcUrl;
+                            if (srcUrl) {
+                                // 静默失败
+                                await PluginManager.installPluginFromUrl(
+                                    srcUrl,
+                                ).catch(emptyFunction);
+                            }
+                        }
                     }
                 }
-            }
-        }
-    } catch { }
+            } catch { }
+        })
+        .catch(emptyFunction);
 
     async function handleLinkingUrl(url: string) {
         // 插件
@@ -275,7 +290,9 @@ async function extraMakeup() {
                             .catch(() => null);
                         const musicItem = result?.data?.[0];
                         if (musicItem) {
-                            await TrackPlayer.play(musicItem);
+                            await TrackPlayer.play(
+                                musicItem as IMusic.IMusicItem,
+                            );
                             Toast.success(`播放：${musicItem.title}`);
                             return;
                         }
