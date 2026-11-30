@@ -1,12 +1,17 @@
 package `fun`.upup.musicfree
+
 import expo.modules.ReactActivityDelegateWrapper
 import expo.modules.splashscreen.SplashScreenManager
 
+import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
-import android.os.Bundle
+import java.io.File
+import java.io.FileWriter
 
 class MainActivity : ReactActivity() {
 
@@ -27,5 +32,31 @@ class MainActivity : ReactActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
       SplashScreenManager.registerOnActivity(this)
       super.onCreate(null);
+      writeStartupLog("Activity onCreate")
+  }
+
+  override fun onResume() {
+      super.onResume()
+      writeStartupLog("Activity onResume")
+  }
+
+  /**
+   * 启动耗时打点：写入 /sdcard/Android/data/包名/files/startup_native.log
+   * 与 JS 侧的 startup.log 使用同一个墙钟时间轴，可直接对比，定位慢在哪一段。
+   * 任何异常都静默忽略，绝不影响启动。
+   */
+  private fun writeStartupLog(stage: String) {
+      try {
+          val dir = getExternalFilesDir(null) ?: return
+          val file = File(dir, "startup_native.log")
+          val elapsed = SystemClock.elapsedRealtime()
+          val sinceProcess = elapsed - Process.getStartElapsedRealtime()
+          FileWriter(file, true).use { writer ->
+              writer.write(
+                  "${System.currentTimeMillis()} | sinceProcess=${sinceProcess}ms | $stage\n"
+              )
+          }
+      } catch (_: Throwable) {
+      }
   }
 }

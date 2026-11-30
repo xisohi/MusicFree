@@ -17,7 +17,7 @@ import NativeUtils from "@/native/utils";
 import { checkAndCreateDir } from "@/utils/fileUtils";
 import delay from "@/utils/delay";
 import { errorLog, trace } from "@/utils/log";
-import { IPerfLogger, perfLogger } from "@/utils/perfLogger";
+import { IPerfLogger, perfLogger, perfMark } from "@/utils/perfLogger";
 import PersistStatus from "@/utils/persistStatus";
 import Toast from "@/utils/toast";
 import * as SplashScreen from "expo-splash-screen";
@@ -29,9 +29,18 @@ import bootstrapAtom from "./bootstrap.atom";
 import { getDefaultStore } from "jotai";
 
 
+/**
+ * 插件加载完成的信号：
+ * 插件改为后台加载后，语音助手/第三方通过 musicfree://play 拉起播放时，
+ * 插件可能还没加载完，这里让它等一下（最多 20 秒），避免搜不到歌。
+ */
+let resolvePluginsReady: () => void = emptyFunction;
+const pluginsReady = new Promise<void>(resolve => {
+    resolvePluginsReady = resolve;
+});
+
 // 依赖管理
-PluginManager.injectDependencies(Config);
-musicHistory.injectDependencies(Config);
+PluginManager.injectDependencies(Config);musicHistory.injectDependencies(Config);
 TrackPlayer.injectDependencies(Config, musicHistory, PluginManager);
 downloader.injectDependencies(Config, PluginManager);
 lyricManager.injectDependencies(TrackPlayer, Config, PluginManager);
@@ -47,6 +56,7 @@ async function bootstrapImpl() {
         )
         .catch(console.warn); // it's good to explicitly catch and inspect any error
     const logger = perfLogger();
+    perfMark("bootstrap 开始");
     // 1. 检查权限
     if (Platform.OS === "android" && Platform.Version >= 30) {
         const hasPermission = await NativeUtils.checkStoragePermission();
@@ -118,25 +128,32 @@ async function bootstrapImpl() {
         // 静默失败，不影响启动
     }
 
-    // 加载插件
-    await PluginManager.setup();
-    logger.mark("插件初始化完成");
-    trace("插件初始化完成");
+    // 首屏渲染只需要主题和语言，插件、播放器、本地音乐都很耗时，
+    // 不再让它们阻塞开屏：先把界面显示出来，这些工作交给后台
+    Theme.setup();
+    trace("主题初始化完成");
+    logger.mark("主题初始化完成");
 
-    await initTrackPlayer(logger).catch(err => {
-        // 初始化播放器出错，延迟初始化
-        const bootstrapState = getDefaultStore().get(bootstrapAtom);
+    i18n.setup();
+    logger.mark("语言模块初始化完成");
 
-        if (bootstrapState.state === "Loading") {
-            getDefaultStore().set(bootstrapAtom, {
-                state: "TrackPlayerError",
-                reason: err,
-            });
-        }
-    });
+    perfMark("首屏就绪，隐藏开屏");
+    // 等一帧再隐藏开屏，避免露出空白
+    await new Promise<void>(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    await SplashScreen.hideAsync().catch(emptyFunction);
 
-    // 本地音乐不阻塞首屏：文件存在性校验较耗时（尤其本地曲库大时），
-    // 改为后台加载，加载完成后通过 stateMapper 通知界面刷新
+    // 链接/Intent 监听立即注册（语音助手 musicfree://play 依赖它）
+    extraMakeup();
+
+    backgroundInit(logger);
+}
+
+/** 不算首屏必需的初始化：插件 → 播放器 → 本地音乐/其它补充逻辑 */
+function backgroundInit(logger: IPerfLogger) {
+    // 本地音乐扫描与插件加载互不依赖，并行执行
+    // 本地音乐：文件存在性校验较耗时（尤其曲库大时），加载完成后通过 stateMapper 通知界面刷新
     LocalMusicSheet.setup()
         .then(() => {
             trace("本地音乐初始化完成");
@@ -146,15 +163,35 @@ async function bootstrapImpl() {
             errorLog("本地音乐初始化失败", e?.message ?? e);
         });
 
-    Theme.setup();
-    trace("主题初始化完成");
-    logger.mark("主题初始化完成");
+    // 插件加载会逐个 eval 插件代码，是启动期最重的一步
+    PluginManager.setup()
+        .then(() => {
+            trace("插件初始化完成");
+            logger.mark("插件初始化完成");
+        })
+        .catch(e => {
+            errorLog("插件初始化失败", e?.message ?? e);
+        })
+        .then(() => {
+            // 通知等待插件的逻辑（如语音助手拉起播放）
+            resolvePluginsReady();
+        })
+        // 播放器依赖插件获取播放源，放在插件之后
+        .then(() => initTrackPlayer(logger))
+        .catch(err => {
+            errorLog("播放器初始化失败", err?.message ?? err);
+            getDefaultStore().set(bootstrapAtom, {
+                state: "TrackPlayerError",
+                reason: err,
+            });
+        })
+        // 这里依赖 config 里的自动播放开关，需要播放器就绪后执行
+        .then(() => {
+            if (Config.getConfig("basic.autoPlayWhenAppStart")) {
+                TrackPlayer.play();
+            }
+        });
 
-    extraMakeup();
-
-    i18n.setup();
-    logger.mark("语言模块初始化完成");
-    
     ErrorUtils.setGlobalHandler(error => {
         errorLog("未捕获的错误", error);
     });
@@ -177,6 +214,15 @@ async function setupFolder() {
 }
 
 export async function initTrackPlayer(logger?: IPerfLogger) {
+    try {
+        await doInitTrackPlayer(logger);
+    } finally {
+        // 无论成功失败都解除“等待播放器就绪”，避免用户点播时永久卡住
+        TrackPlayer.markPlaybackReady();
+    }
+}
+
+async function doInitTrackPlayer(logger?: IPerfLogger) {
     try {
         await RNTrackPlayer.setupPlayer({
             maxCacheSize:
@@ -281,6 +327,11 @@ async function extraMakeup() {
                 );
                 if (keyword) {
                     Toast.success(`正在搜索：${keyword}`);
+                    // 等插件加载完成（后台加载，最多等 20 秒）
+                    await Promise.race([
+                        pluginsReady,
+                        new Promise<void>(resolve => setTimeout(resolve, 20_000)),
+                    ]);
                     const plugins = PluginManager.getSortedSearchablePlugins(
                         "music",
                     );
@@ -339,10 +390,6 @@ async function extraMakeup() {
     if (initUrl) {
         handleLinkingUrl(initUrl);
     }
-
-    if (Config.getConfig("basic.autoPlayWhenAppStart")) {
-        TrackPlayer.play();
-    }
 }
 
 
@@ -385,7 +432,7 @@ export default async function () {
             });
         }
     }
-    // 隐藏开屏动画
+    // 开屏动画已在首屏就绪时（bootstrapImpl 内）隐藏，这里兜底处理初始化失败的情况
     console.log("HIDE");
-    await SplashScreen.hideAsync();
+    await SplashScreen.hideAsync().catch(emptyFunction);
 }

@@ -114,9 +114,11 @@ class PluginManager implements IPluginManager, IInjectable {
                     let plugin: Plugin;
                     let isLazyLoad = false;
                     if (
+                        // 默认开启懒加载：插件缓存里已有元信息时不再启动期 eval 插件代码，
+                        // 插件代码改到真正用到时再加载（设置里关掉即为原行为）
                         this.appConfigService.getConfig(
                             "basic.lazyLoadPlugin",
-                        ) &&
+                        ) !== false &&
                         pluginCacheStore.contains(pluginFileItem.path)
                     ) {
                         isLazyLoad = true;

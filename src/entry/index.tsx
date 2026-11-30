@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import bootstrap from "./bootstrap/bootstrap";
@@ -17,6 +17,7 @@ import { StatusBar } from "react-native";
 import { ReduceMotion, ReducedMotionConfig } from "react-native-reanimated";
 import { routes } from "@/core/router/routes.tsx";
 import ErrorBoundary from "@/components/errorBoundary";
+import { perfMark } from "@/utils/perfLogger";
 
 /**
  * 字体颜色
@@ -30,6 +31,11 @@ const Stack = createNativeStackNavigator<any>();
 
 export default function Pages() {
     const theme = Theme.useTheme();
+
+    // 记录首屏真正渲染出来的时间点（用于定位启动耗时）
+    useEffect(() => {
+        perfMark("首屏渲染完成");
+    }, []);
 
     return (
         <ErrorBoundary>

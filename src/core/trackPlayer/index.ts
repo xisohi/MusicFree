@@ -65,6 +65,12 @@ class TrackPlayer extends EventEmitter<{
     private currentIndex = -1;
     // 音乐播放器服务是否启动
     private serviceInited = false;
+    // 播放器（RNTrackPlayer）是否已完成初始化
+    // 启动优化后播放器初始化改为后台执行，用户可能在初始化完成前就点了播放，
+    // 这里用一个 promise 让播放操作等待播放器就绪，避免直接抛出 “player not initialized”
+    private playbackReady = false;
+    private playbackReadyResolve: (() => void) | null = null;
+    private playbackReadyPromise: Promise<void> | null = null;
     // 播放队列索引map
     private playListIndexMap = createMediaIndexMap([] as IMusic.IMusicItem[]);
 
@@ -399,11 +405,39 @@ class TrackPlayer extends EventEmitter<{
         return isSameMediaItem(musicItem, this.currentMusic);
     }
 
+    /** 播放器初始化完成（成功或失败都调用），解除播放等待 */
+    public markPlaybackReady() {
+        this.playbackReady = true;
+        if (this.playbackReadyResolve) {
+            this.playbackReadyResolve();
+            this.playbackReadyResolve = null;
+        }
+    }
+
+    /** 等待播放器就绪，最多等待 timeout 毫秒，避免异常情况下永久挂起 */
+    private async waitPlaybackReady(timeout = 30_000) {
+        if (this.playbackReady) {
+            return;
+        }
+        if (!this.playbackReadyPromise) {
+            this.playbackReadyPromise = new Promise<void>(resolve => {
+                this.playbackReadyResolve = resolve;
+            });
+        }
+        await Promise.race([
+            this.playbackReadyPromise,
+            new Promise<void>(resolve => setTimeout(resolve, timeout)),
+        ]);
+    }
+
     async play(
         musicItem?: IMusic.IMusicItem | null,
         forcePlay?: boolean,
     ): Promise<void> {
         try {
+            // 0. 播放器初始化（后台执行）尚未完成时先等待，避免操作原生播放器报错
+            await this.waitPlaybackReady();
+
             // 如果不传参，默认是播放当前音乐
             if (!musicItem) {
                 musicItem = this.currentMusic;
