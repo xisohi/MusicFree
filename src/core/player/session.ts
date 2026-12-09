@@ -28,7 +28,11 @@ export const PLAYER_PERSIST_KEYS = {
     queue: 'music.playList',
     queueOriginalOrder: 'music.playListOrder',
     playbackRate: 'music.rate',
+    volume: 'music.volume',
 } as const;
+
+/** 音量上限（同时也是默认值）：0–100 的整数百分比，与 legacy 的 wire 一致 */
+const MAX_VOLUME = 100;
 
 /** rate 的 wire 编码倍率：真实倍率 ×100 后按整数存储（沿用 legacy） */
 const RATE_WIRE_SCALE = 100;
@@ -59,6 +63,8 @@ export interface RestoredSession {
     repeatMode: RepeatMode;
     /** 真实倍率（1.0 表示正常速率）；wire 按 ×100 存储 */
     playbackRate: number;
+    /** 播放器内音量（0–100 整数）；无记录时为 100 */
+    volume: number;
 }
 
 /**
@@ -80,6 +86,7 @@ export class PlayerSession {
             duration: currentMusic ? this.#readDuration() : 0,
             repeatMode: this.#readRepeatMode(),
             playbackRate: this.#readPlaybackRate(),
+            volume: this.#readVolume(),
         };
     }
 
@@ -123,6 +130,19 @@ export class PlayerSession {
         this.#write(
             PLAYER_PERSIST_KEYS.playbackRate,
             Number.isFinite(wire) && wire > 0 ? wire : RATE_WIRE_SCALE,
+        );
+    }
+
+    /**
+     * 落盘音量：0–100 取整落盘（与 legacy 的整数 wire 一致）；非有限值不写，保留上次记录
+     */
+    saveVolume(volume: number): void {
+        if (!Number.isFinite(volume)) {
+            return;
+        }
+        this.#write(
+            PLAYER_PERSIST_KEYS.volume,
+            Math.min(MAX_VOLUME, Math.max(0, Math.round(volume))),
         );
     }
 
@@ -255,6 +275,21 @@ export class PlayerSession {
             return raw / RATE_WIRE_SCALE;
         } catch {
             return 1;
+        }
+    }
+
+    #readVolume(): number {
+        try {
+            const raw = getObject<unknown>(
+                this.#mmkv,
+                PLAYER_PERSIST_KEYS.volume,
+            );
+            if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+                return MAX_VOLUME;
+            }
+            return Math.min(MAX_VOLUME, Math.max(0, Math.round(raw)));
+        } catch {
+            return MAX_VOLUME;
         }
     }
 

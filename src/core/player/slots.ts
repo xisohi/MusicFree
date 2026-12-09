@@ -290,6 +290,11 @@ export class SlotController {
         return this.#reconcile(() => audioEngine.setRate(rate));
     }
 
+    /** 播放器内音量（0–1）：与倍率同为全局输出增益，不随换槽变化 */
+    setVolume(volume: number): Promise<void> {
+        return this.#reconcile(() => audioEngine.setVolume(volume));
+    }
+
     /**
      * 播完当前曲即停：置位则撤走原生的 next 槽（本曲播完无处可晋升 → 自然停在曲尾）
      * 不改 JS 的 #next 账本，故撤销时直接补发即可；本曲播完后标志自动清零

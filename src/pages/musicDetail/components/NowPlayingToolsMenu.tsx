@@ -14,7 +14,7 @@ import { StyleSheet, View } from 'react-native';
 import { IconButton } from '@/components/ui/IconButton';
 import { config, useConfig } from '@/core/config';
 import { useLyric } from '@/core/lyric';
-import { player } from '@/core/player';
+import { player, useVolume } from '@/core/player';
 import { space } from '@/design';
 import { useT } from '@/i18n';
 import { os } from '@/infra/device';
@@ -30,6 +30,7 @@ import {
     showPlaybackRatePicker,
 } from '@/widgets/overlays/playbackRatePicker';
 import { showQualityPicker } from '@/widgets/overlays/qualityPicker';
+import { showVolumePanel } from '@/widgets/overlays/VolumePanel';
 
 import { useFloatingLyricToggle } from '../hooks/useFloatingLyricToggle';
 import { useLyricMoreItems } from '../hooks/useLyricMoreItems';
@@ -66,6 +67,7 @@ export const NowPlayingToolsMenu = memo(function NowPlayingToolsMenuBase() {
         supportsComment,
     } = useNowPlayingSongTools();
     const { hasTranslation, hasRomanization, timed } = useLyric();
+    const volume = useVolume();
     const showTranslation = useConfig('lyric.showTranslation') ?? false;
     const showRomanization = useConfig('lyric.showRomanization') ?? false;
     const { enabled: floatingLyricEnabled, toggle: toggleFloatingLyric } =
@@ -135,6 +137,12 @@ export const NowPlayingToolsMenu = memo(function NowPlayingToolsMenuBase() {
                         });
                     }
                 },
+            },
+            {
+                icon: 'volume-2',
+                label: t('volumePanel.title'),
+                value: t('volumePanel.value', { value: String(volume) }),
+                onPress: () => showVolumePanel(),
             },
             {
                 separatorBefore: true,
@@ -232,6 +240,7 @@ export const NowPlayingToolsMenu = memo(function NowPlayingToolsMenuBase() {
         supportsComment,
         navigation,
         timed,
+        volume,
         hasTranslation,
         showTranslation,
         hasRomanization,

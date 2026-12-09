@@ -5,6 +5,7 @@
  */
 import { withTimeout } from '@/infra/timer';
 import {
+    isLocalPlatform,
     isSameMediaRef,
     normalizeMatchText,
     pickSimilarMusic,
@@ -21,6 +22,7 @@ import {
     writeCachedLyric,
     writeCachedMiss,
     writeCustomLyric,
+    writeSiblingLrc,
 } from './fileStore';
 import { canFetchLyric } from './legacyCompat';
 import {
@@ -38,6 +40,7 @@ import {
     setLyricState,
     subscribeLyricContent as subscribeContent,
 } from './store';
+import { toStoredText } from './storedText';
 import { parseRawLyric, toCacheableLyric } from './structured';
 
 import type {
@@ -257,6 +260,14 @@ export class Lyric implements ILyric {
                     );
                     if (found) {
                         resolved = { lyric: found, origin: PLUGIN_ORIGIN };
+                        // 本地歌搜到了在线词：顺手落一份同目录 .lrc，下次由本地插件直接读到（不覆盖已有文件）
+                        if (isLocalPlatform(item.platform)) {
+                            this.#saveSiblingLrc(
+                                item,
+                                toStoredText(found),
+                                false,
+                            );
+                        }
                     }
                 } finally {
                     if (this.#autoSearchGeneration === generation) {
@@ -504,6 +515,20 @@ export class Lyric implements ILyric {
         this.commitLyricOffset(0);
     }
 
+    /**
+     * 本地歌写同目录 `.lrc`：失败只是白写一次，不影响已显示的词，故不 await、不报错
+     * 只有本地平台的歌有「同目录」这回事，别处调用前先判平台
+     */
+    #saveSiblingLrc(
+        item: MusicItem,
+        text: LyricText | null,
+        overwrite: boolean,
+    ): void {
+        writeSiblingLrc(item, text, this.#mediaMeta, { overwrite }).catch(
+            () => undefined,
+        );
+    }
+
     async associateLyric(
         target: MusicItem,
         source: MusicItem,
@@ -512,10 +537,11 @@ export class Lyric implements ILyric {
         if (isSameMediaRef(target, source)) {
             return false;
         }
+        let found: RawLyric | null = null;
         try {
             // 取选中项所属插件的权威完整歌词（含翻译）；经缓存，故预览时取过就不再请求
             // 解析不出可显示行时返回 null，即视为无效关联（避免误报成功后画布空白）
-            const found = await this.#resolvePluginLyric(source);
+            found = await this.#resolvePluginLyric(source);
             if (!found) {
                 return false;
             }
@@ -530,6 +556,11 @@ export class Lyric implements ILyric {
             }
         } catch {
             return false;
+        }
+        // 本地歌：把关联词覆盖写到同目录 .lrc——文件才是本地插件下次取词的来源，
+        // 不覆盖的话下次播放读到的还是旧词，关联等于没生效
+        if (found && isLocalPlatform(target.platform)) {
+            this.#saveSiblingLrc(target, toStoredText(found), true);
         }
         // 关联覆盖掉可能存在的自定义词：两种来源互斥，留着文件就是取不到的孤儿
         // 与重取并发：重取的失效动作必须同步发生，不能等在删文件之后，

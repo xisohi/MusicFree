@@ -2,6 +2,7 @@ import { useNavigation } from '@react-navigation/native';
 import { memo, useCallback } from 'react';
 import { StyleSheet, View } from 'react-native';
 
+import { useVolume } from '@/core/player';
 import { layout, space } from '@/design';
 import { useT } from '@/i18n';
 import { stash } from '@/infra/stash';
@@ -12,6 +13,7 @@ import {
     showPlaybackRatePicker,
 } from '@/widgets/overlays/playbackRatePicker';
 import { showQualityPicker } from '@/widgets/overlays/qualityPicker';
+import { showVolumePanel } from '@/widgets/overlays/VolumePanel';
 
 import { useNowPlayingSongTools } from '../hooks/useNowPlayingSongTools';
 
@@ -34,6 +36,7 @@ export const CoverTools = memo(function CoverToolsBase() {
         requestDownload,
         supportsComment,
     } = useNowPlayingSongTools();
+    const volume = useVolume();
 
     const startDownload = useCallback(() => {
         if (currentMusic) {
@@ -68,6 +71,7 @@ export const CoverTools = memo(function CoverToolsBase() {
 
     const qualityLabel = t(`media.quality.${quality}`);
     const rateLabel = formatPlaybackRate(rate);
+    const volumeLabel = t('volumePanel.value', { value: String(volume) });
 
     return (
         <View style={styles.row}>
@@ -130,6 +134,13 @@ export const CoverTools = memo(function CoverToolsBase() {
                     onPress={() => showPlaybackRatePicker(rate)}
                 />
             )}
+            <ToolButton
+                icon={volume === 0 ? 'volume-x' : 'volume-2'}
+                label={volumeLabel}
+                accent={volume !== 100}
+                accessibilityLabel={t('volumePanel.a11y.slider')}
+                onPress={() => showVolumePanel()}
+            />
             <ToolButton
                 icon="ellipsis-vertical"
                 label={t('common.more')}

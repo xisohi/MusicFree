@@ -150,6 +150,10 @@ export interface IPlayer {
     setPreferredQuality(quality: QualityKey): Promise<void>;
     /** 播放倍率，> 0（1.0 正常）；持久化 */
     setPlaybackRate(rate: number): Promise<void>;
+    /** 播放器内音量 0–100（100 = 原样输出）；持久化，不碰系统音量 */
+    setVolume(volume: number): Promise<void>;
+    /** 拖动中的音量预览：只下发不落盘（松手后由 setVolume 落盘） */
+    previewVolume(volume: number): void;
 
     // —— 查询：反应式状态的命令式快照（React 侧用 hooks，非 React 消费者用这些）——
 
@@ -171,6 +175,8 @@ export interface IPlayer {
     getPreferredQuality(): QualityKey;
     /** 当前播放倍率 */
     getPlaybackRate(): number;
+    /** 当前播放器内音量（0–100） */
+    getVolume(): number;
 
     // —— 通知栏自定义按钮：状态与文案由 app 层组装（文案要 i18n），图标与落位在原生 ——
     // 播放三连不在此列，它由原生按 player 声明的可用命令自动生成

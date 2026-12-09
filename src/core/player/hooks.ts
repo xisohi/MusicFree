@@ -13,6 +13,7 @@ import {
     progressAtom,
     queueAtom,
     repeatModeAtom,
+    volumeAtom,
 } from './store';
 
 import type { RepeatMode } from './types';
@@ -84,6 +85,11 @@ function useDuration(): number {
 
 export function usePlaybackRate(): number {
     return useAtomValue(playbackRateAtom);
+}
+
+/** 播放器内音量（0–100，100 = 原样输出） */
+export function useVolume(): number {
+    return useAtomValue(volumeAtom);
 }
 
 export {

@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 支持把歌词存成歌曲同目录的 .lrc，车机与其它播放器也读得到
+- 新增播放器内音量调节，音量与静音重启后保留
+- 支持语音助手用 musicfree://play 链接点播歌曲
+
 ### 变更
 
 - 更新说明在条目左侧显示分类标签，条目间距也加大了。
@@ -21,6 +27,12 @@
 - 补全类型前缀并去重，应用内说明不再带末尾 issue 号。
 - 新增「开发者」小节，仅入更新日志和 Release，不进弹窗；纯开发者版可发版。
 - 发布时对超过中文 40 字或英文 100 字符的条目发出非阻塞警告。
+
+### Added
+
+- Lyrics are saved as a .lrc beside the song file, so car units and other players can read them
+- Adjust playback volume inside the player; volume and mute survive restarts
+- Voice assistants can start a song with a musicfree://play link
 
 ### Changed
 

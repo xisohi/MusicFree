@@ -181,6 +181,21 @@
             "reset": "Reset lyric offset"
         }
     },
+    "volumePanel": {
+        "title": "Volume",
+        "value": "{value}%",
+        "muted": "Muted",
+        "reset": "Back to 100%",
+        "a11y": {
+            "slider": "Player volume",
+            "mute": "Mute",
+            "unmute": "Unmute",
+            "reset": "Reset volume to 100%"
+        }
+    },
+    "voicePlay": {
+        "notFound": "No matching song found"
+    },
     "lyricSearchPanel": {
         "title": "Search lyrics",
         "targetHint": "Find better lyrics for “{title}”",

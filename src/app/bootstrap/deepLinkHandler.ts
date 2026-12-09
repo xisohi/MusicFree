@@ -4,8 +4,10 @@ import { closeBlockingOverlays, showToast } from '@/components/overlay';
 import { appWidget } from '@/core/appWidget';
 import { localMusic } from '@/core/localMusic';
 import { player } from '@/core/player';
+import { pluginManager } from '@/core/plugin';
 import { t } from '@/i18n';
 import { navigationRef } from '@/infra/navigation';
+import { withTimeout } from '@/infra/timer';
 import { isSameMediaRef } from '@/utils/media';
 
 import {
@@ -15,9 +17,17 @@ import {
     schedulePluginFileInstall,
 } from './pluginInstallLink';
 
+import type { MusicItem } from '@/types';
+
 const FILE_URL = /^(?:content|file):\/\//i;
 /** 桌面小部件点封面 / 标题时打开的应用内入口（原生 WidgetIntents 发出） */
 const NOW_PLAYING_URL = 'musicfree://app/now-playing';
+/** 语音助手点播：`musicfree://play?keyword=歌名 歌手`，跨插件搜首条结果就播 */
+const PLAY_URL = /^musicfree:\/\/play(?:[/?#]|$)/i;
+/** 单个插件的搜索预算：慢插件不能一人占完整个等待窗口 */
+const VOICE_SEARCH_STEP_TIMEOUT_MS = 5000;
+/** 语音点播整体预算：超过就按没找到收尾，不让人对着问「放歌」发呆 */
+const VOICE_SEARCH_BUDGET_MS = 20000;
 
 let listening = false;
 let enabled = false;
@@ -69,6 +79,7 @@ export function activateDeepLinkHandling(): void {
 function enqueue(url: string): void {
     if (
         !FILE_URL.test(url) &&
+        !PLAY_URL.test(url) &&
         url !== NOW_PLAYING_URL &&
         !isPluginInstallLink(url)
     ) {
@@ -93,6 +104,12 @@ function schedule(url: string): void {
         scheduleInstallLink(url, handling);
         return;
     }
+    if (PLAY_URL.test(url)) {
+        handling = handling
+            .then(() => playByKeyword(keywordOf(url)))
+            .catch(() => undefined);
+        return;
+    }
     // 是不是插件文件可能要问 provider（异步）：音频链与安装链都在事件到达时就占好位置，
     // 认出来以后各走各的。否则先开的 .js 会被随后点的安装链接插队、装反顺序
     const pluginName = pluginFileNameOf(url);
@@ -104,6 +121,76 @@ function schedule(url: string): void {
         })
         .catch(showOpenFailed);
     schedulePluginFileInstall(url, pluginName, handling);
+}
+
+/**
+ * 从 `musicfree://play?keyword=` 取关键词
+ *
+ * 手写解析而不是 `new URL`：车机浏览器 / 语音助手给的链接常带未转义空格与中文，
+ * `+` 也要当空格还原；解不出来就用原串，宁可搜不到也不要抛
+ */
+function keywordOf(url: string): string {
+    const match = /[?&]keyword=([^&#]*)/i.exec(url);
+    if (!match) {
+        return '';
+    }
+    const raw = match[1] ?? '';
+    try {
+        return decodeURIComponent(raw.replace(/\+/g, ' ')).trim();
+    } catch {
+        return raw.trim();
+    }
+}
+
+/**
+ * 语音点播：按用户插件顺序跨插件搜关键词，取第一个插件的第一条结果就播
+ *
+ * 不用「并发搜全部」：并发会让排序靠后的插件抢先出声，点播结果因此不可预期；
+ * 顺序试则「谁在前先听谁的」与搜索页一致。慢插件由单步预算切断，整体另有上限
+ */
+async function playByKeyword(keyword: string): Promise<void> {
+    if (!keyword) {
+        return;
+    }
+    const deadline = Date.now() + VOICE_SEARCH_BUDGET_MS;
+    for (const plugin of pluginManager.getSearchablePlugins('music')) {
+        const budget = Math.min(
+            VOICE_SEARCH_STEP_TIMEOUT_MS,
+            deadline - Date.now(),
+        );
+        if (budget <= 0) {
+            break;
+        }
+        let item: MusicItem | undefined;
+        try {
+            const result = await withTimeout(
+                plugin.methods.search(keyword, 1, 'music'),
+                budget,
+            );
+            item = result.data[0];
+        } catch {
+            // 这个插件搜不动（挂了 / 超时 / 不支持这首）：换下一个，别把整次点播废掉
+            continue;
+        }
+        if (!item) {
+            continue;
+        }
+        // 与打开文件同一条取向：外部入口换歌要自己清场，换完再清一次（见 openAudio）
+        closeBlockingOverlays();
+        try {
+            await player.play(item);
+        } catch {
+            continue;
+        }
+        const current = player.getCurrentMusic();
+        if (!current || !isSameMediaRef(current, item)) {
+            continue;
+        }
+        closeBlockingOverlays();
+        await openMusicDetailWhenReady();
+        return;
+    }
+    showToast(t('voicePlay.notFound'), { type: 'error' });
 }
 
 /** url 事件、初始 URL 与回到前台的补查可能指向同一次点击：原生记账保证只跳一次 */

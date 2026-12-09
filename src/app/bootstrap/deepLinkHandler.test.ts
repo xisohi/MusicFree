@@ -8,6 +8,7 @@ import { closeBlockingOverlays, showToast } from '@/components/overlay';
 import { appWidget } from '@/core/appWidget';
 import { localMusic } from '@/core/localMusic';
 import { player } from '@/core/player';
+import { pluginManager } from '@/core/plugin';
 import { navigationRef } from '@/infra/navigation';
 
 import { activateDeepLinkHandling, captureDeepLinks } from './deepLinkHandler';
@@ -26,6 +27,19 @@ jest.mock('@/core/localMusic', () => ({
 }));
 jest.mock('@/core/player', () => ({
     player: { play: jest.fn(), getCurrentMusic: jest.fn() },
+}));
+// 语音点播跨插件搜索另见下方 play 用例；这里只测入口分发，插件管理器给空清单
+jest.mock('@/core/plugin', () => ({
+    pluginManager: { getSearchablePlugins: jest.fn(() => []) },
+}));
+// 超时走前台 JS 计时器；原生计时器给最小替身（只为能 import infra/timer）
+jest.mock('@/native/specs/NativeTimer', () => ({
+    __esModule: true,
+    default: {
+        onTimerFire: () => undefined,
+        setTimeout: () => undefined,
+        clearTimeout: () => undefined,
+    },
 }));
 jest.mock('@/i18n', () => ({ t: (key: string) => key }));
 // 插件安装入口另见 pluginInstallLink.test.ts；这里只测音频与正在播放页入口
@@ -72,7 +86,8 @@ beforeAll(() => {
 });
 
 async function flush() {
-    for (let i = 0; i < 5; i++) {
+    // 每条入口链要过 play/超时包装等若干层 await，跨插件的点播尤其深；多给几轮微任务
+    for (let i = 0; i < 20; i++) {
         await Promise.resolve();
     }
 }
@@ -236,4 +251,93 @@ it('其它 musicfree:// 地址照旧忽略', async () => {
     await flush();
     expect(localMusic.resolveMusicFile).not.toHaveBeenCalled();
     expect(navigationRef.navigate).not.toHaveBeenCalled();
+});
+
+describe('语音点播', () => {
+    const hit = { platform: 'demo', id: 'v1', title: '晴天' } as MusicItem;
+
+    function pluginReturning(items: MusicItem[]) {
+        return { methods: { search: jest.fn(async () => ({ data: items })) } };
+    }
+
+    /**
+     * 上一个用例跳页后要等焦点变化落定（上限 1s）才放行下一条入口链，
+     * 故这里按条件轮询而不是数微任务轮次
+     */
+    async function waitUntil(condition: () => boolean): Promise<void> {
+        const deadline = Date.now() + 3000;
+        while (!condition() && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+    }
+
+    it('按插件顺序跨插件搜，取第一条就播并跳到播放页', async () => {
+        jest.mocked(closeBlockingOverlays).mockClear();
+        jest.mocked(navigationRef.navigate).mockClear();
+        jest.mocked(showToast).mockClear();
+        const empty = pluginReturning([]);
+        const hitPlugin = pluginReturning([hit]);
+        jest.mocked(pluginManager.getSearchablePlugins).mockReturnValue([
+            empty,
+            hitPlugin,
+        ] as never);
+        jest.mocked(player.play).mockResolvedValue(undefined as never);
+        jest.mocked(player.getCurrentMusic).mockReturnValue(hit);
+
+        // 中文 + 未转义空格 + `+` 都当空格还原
+        emitUrl('musicfree://play?keyword=%E5%91%A8%E6%9D%B0%E4%BC%A6+%E6%99%B4%E5%A4%A9');
+        await waitUntil(() => jest.mocked(player.play).mock.calls.length > 0);
+
+        expect(empty.methods.search).toHaveBeenCalledWith(
+            '周杰伦 晴天',
+            1,
+            'music',
+        );
+        expect(player.play).toHaveBeenCalledWith(hit);
+        expect(navigationRef.navigate).toHaveBeenCalledWith('MusicDetail');
+        expect(showToast).not.toHaveBeenCalled();
+    });
+
+    it('所有插件都没结果时报没搜到，不换歌不跳页', async () => {
+        jest.mocked(navigationRef.navigate).mockClear();
+        jest.mocked(showToast).mockClear();
+        jest.mocked(player.play).mockClear();
+        jest.mocked(pluginManager.getSearchablePlugins).mockReturnValue([
+            pluginReturning([]),
+        ] as never);
+
+        emitUrl('musicfree://play?keyword=不存在的歌');
+        await waitUntil(
+            () => jest.mocked(showToast).mock.calls.length > 0,
+        );
+
+        expect(player.play).not.toHaveBeenCalled();
+        expect(navigationRef.navigate).not.toHaveBeenCalled();
+        expect(showToast).toHaveBeenCalledWith('voicePlay.notFound', {
+            type: 'error',
+        });
+    });
+
+    it('单个插件搜挂了换下一个继续', async () => {
+        jest.mocked(closeBlockingOverlays).mockClear();
+        jest.mocked(navigationRef.navigate).mockClear();
+        const broken = {
+            methods: {
+                search: jest.fn(async () => Promise.reject(new Error('x'))),
+            },
+        };
+        const hitPlugin = pluginReturning([hit]);
+        jest.mocked(pluginManager.getSearchablePlugins).mockReturnValue([
+            broken,
+            hitPlugin,
+        ] as never);
+        jest.mocked(player.play).mockResolvedValue(undefined as never);
+        jest.mocked(player.getCurrentMusic).mockReturnValue(hit);
+
+        emitUrl('musicfree://play?keyword=晴天');
+        await waitUntil(() => jest.mocked(player.play).mock.calls.length > 0);
+
+        expect(hitPlugin.methods.search).toHaveBeenCalled();
+        expect(player.play).toHaveBeenCalledWith(hit);
+    });
 });

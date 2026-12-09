@@ -180,6 +180,21 @@
             "reset": "重置歌詞時間偏移"
         }
     },
+    "volumePanel": {
+        "title": "音量",
+        "value": "{value}%",
+        "muted": "已靜音",
+        "reset": "恢復 100%",
+        "a11y": {
+            "slider": "播放器音量",
+            "mute": "靜音",
+            "unmute": "取消靜音",
+            "reset": "恢復音量為 100%"
+        }
+    },
+    "voicePlay": {
+        "notFound": "找不到這首歌"
+    },
     "lyricSearchPanel": {
         "title": "搜尋歌詞",
         "targetHint": "爲「{title}」尋找更合適的歌詞",

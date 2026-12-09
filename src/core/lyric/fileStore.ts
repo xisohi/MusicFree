@@ -9,6 +9,9 @@
  *
  * 两区的写入策略按「毁了要不要紧」分开：缓存区直接覆写，写坏了下次重取即可；
  * custom/ 不可再生，故每次写独立的临时文件、经备份交换替换，新稿确认有效之前旧稿始终可从备份读回
+ *
+ * 另有一处不归自己管目录的写：本地歌曲的歌词顺手落到歌曲同目录的同名 `.lrc`（writeSiblingLrc），
+ * 车机与其他播放器也读得到。歌词模块只在这里碰 RNFS，别的文件不要直接 import RNFS
  */
 import {
     exists,
@@ -24,12 +27,14 @@ import {
 
 import { lyricDir } from '@/infra/paths';
 import { mediaHash } from '@/utils/media';
+import { stripFileScheme } from '@/utils/path';
 
 import { removeLegacyLyricCache } from './legacyCache';
 import { normalizeRawLyric } from './structured';
 
 import type { LyricText } from './types';
-import type { MediaRef, RawLyric } from '@/types';
+import type { IMediaMeta } from '@/core/mediaMeta';
+import type { MediaRef, MusicItem, RawLyric } from '@/types';
 
 /** 用户手工编辑的词：持久，不淘汰 */
 const CUSTOM_DIR = `${lyricDir}/custom`;
@@ -449,5 +454,73 @@ async function mtimeOf(path: string): Promise<number | null> {
         return (await stat(path)).mtime.getTime();
     } catch {
         return null;
+    }
+}
+
+/**
+ * 歌曲文件路径 → 同目录同名 `.lrc` 路径；不是可判定的文件路径时返回 null
+ *
+ * 只认裸本地路径与 `file://`：`content://`（SAF 选来的）不猜落点
+ */
+export function siblingLrcPath(songPath: string): string | null {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(songPath) && !/^file:\/\//i.test(songPath)) {
+        return null;
+    }
+    const path = stripFileScheme(songPath);
+    if (!path.startsWith('/')) {
+        return null;
+    }
+    const slash = path.lastIndexOf('/');
+    const dot = path.lastIndexOf('.');
+    // 文件名里的点（`a.b.mp3`）取最后一个；目录里的点不参与（dot 必须在最后一个斜杠之后）
+    return dot > slash ? `${path.slice(0, dot)}.lrc` : `${path}.lrc`;
+}
+
+/** 歌词文本 → `.lrc` 内容：原文行，有译文时接在后面（同时间戳，本地解析按戳配对） */
+function toLrcContent(text: LyricText): string {
+    const translation = text.translation?.trim();
+    return translation ? `${text.rawLrc}\n${translation}` : text.rawLrc;
+}
+
+/**
+ * 写本地歌曲同目录的 `.lrc`
+ *
+ * 本地歌的词本来由本地插件读同目录 `.lrc`：把在线搜到的词存成文件，下次播放不联网也取得到。
+ * 写入策略分两档，由调用点声明：
+ * - `overwrite: true`（用户手动关联某个来源）→ 覆盖同名 `.lrc`。文件就是这个关联词的落盘形态，
+ *   不覆盖的话下次播放本地插件读到的还是旧词，关联等于没生效
+ * - `overwrite: false`（自动搜索碰到的词）→ 目录里已有同名 `.lrc` 就跳过，不拿猜出来的词盖掉用户的文件
+ *
+ * 返回是否真的写了；任何一步不成立（无词、拿不到路径、已有文件且不覆盖、写失败）都返回 false 且不抛——
+ * 词已经显示出来了，落盘失败只是下次还得联网取
+ */
+export async function writeSiblingLrc(
+    item: MusicItem,
+    text: LyricText | null,
+    mediaMeta: IMediaMeta,
+    options: { overwrite: boolean },
+): Promise<boolean> {
+    if (!text || text.rawLrc.trim() === '') {
+        return false;
+    }
+    // 扫描来的路径优先；mediaMeta 没记（如刚下载完尚未入库）时退回曲目自带的本地锚点
+    const songPath =
+        mediaMeta.getLocalFiles(item)[0]?.path ??
+        (item.url ? String(item.url) : undefined);
+    if (!songPath) {
+        return false;
+    }
+    const lrcPath = siblingLrcPath(songPath);
+    if (!lrcPath) {
+        return false;
+    }
+    try {
+        if (!options.overwrite && (await exists(lrcPath))) {
+            return false;
+        }
+        await writeFile(lrcPath, toLrcContent(text), 'utf8');
+        return true;
+    } catch {
+        return false;
     }
 }

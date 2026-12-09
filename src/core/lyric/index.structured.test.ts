@@ -32,6 +32,8 @@ jest.mock('./fileStore', () => ({
     deleteCustomLyric: jest.fn(async () => undefined),
     pruneLyricCache: jest.fn(async () => undefined),
     pruneCustomLyricTemps: jest.fn(async () => undefined),
+    // 同目录 .lrc 落盘另有测试，这里恒当没写
+    writeSiblingLrc: jest.fn(async () => false),
 }));
 // 0.x 上传歌词兼容要读盘：这里恒当没有，另见 legacyUploadedLyric.test.ts
 jest.mock('./legacyUploadedLyric', () => ({

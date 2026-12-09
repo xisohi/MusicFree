@@ -31,6 +31,7 @@ jest.mock('@/core/config', () => ({
 jest.mock('@/core/lyric', () => ({ useLyric: () => mockLyric }));
 jest.mock('@/core/player', () => ({
     player: { getCurrentMusic: () => null },
+    useVolume: () => 100,
 }));
 jest.mock('@/design', () => ({ space: { xs: 4 } }));
 jest.mock('@/i18n', () => ({ useT: () => (key: string) => key }));
@@ -60,6 +61,9 @@ jest.mock('@/widgets/overlays/playbackRatePicker', () => ({
 }));
 jest.mock('@/widgets/overlays/qualityPicker', () => ({
     showQualityPicker: jest.fn(),
+}));
+jest.mock('@/widgets/overlays/VolumePanel', () => ({
+    showVolumePanel: jest.fn(),
 }));
 jest.mock('../hooks/useFloatingLyricToggle', () => ({
     useFloatingLyricToggle: () => ({ enabled: false, toggle: () => {} }),

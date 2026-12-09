@@ -25,6 +25,7 @@ import {
     setCurrentMusic as publishCurrentMusic,
     setPlaybackRate as publishPlaybackRate,
     setPlaybackState as publishPlaybackState,
+    setPlaybackVolume as publishVolume,
     setPreferredQuality as publishPreferredQuality,
     setProgress as publishProgress,
     setQueue as publishQueue,
@@ -71,6 +72,17 @@ const MUSIC_INFO_CACHE_LIMIT = 500;
  */
 const QUEUE_SAVE_DEBOUNCE_MS = 300;
 
+/** 音量范围：0–100 的整数百分比，100 = 原样输出（与 legacy 的 wire 一致） */
+const MAX_VOLUME = 100;
+
+/** 音量归一：非有限值按 100 处理，其余四舍五入并夹进 0–100 */
+function normalizeVolume(volume: number): number {
+    if (!Number.isFinite(volume)) {
+        return MAX_VOLUME;
+    }
+    return Math.min(MAX_VOLUME, Math.max(0, Math.round(volume)));
+}
+
 export class Player implements IPlayer {
     readonly #config: IConfig;
     readonly #pluginManager: IPluginManager;
@@ -87,6 +99,10 @@ export class Player implements IPlayer {
     #repeatMode = RepeatMode.Queue;
     #preferredQuality: QualityKey = FALLBACK_QUALITY;
     #playbackRate = 1;
+    /** 播放器内音量（0–100）：拖动时随时变化，故下发单独做「最新值优先」的合并 */
+    #volume = MAX_VOLUME;
+    /** 是否有一次音量下发在途（在途那次会读最新的 #volume 再下发） */
+    #volumeApplying = false;
     #currentMusic: MusicItem | null = null;
     /** 最近一次进度位置（秒），用于保存 checkpoint */
     #lastPosition = 0;
@@ -464,6 +480,55 @@ export class Player implements IPlayer {
         await this.#slots.setRate(rate);
     }
 
+    async setVolume(volume: number): Promise<void> {
+        await this.setup();
+        this.#volume = normalizeVolume(volume);
+        publishVolume(this.#volume);
+        this.#session.saveVolume(this.#volume);
+        this.#applyVolume();
+    }
+
+    /** 拖动中的音量预览：只下发与推 UI，松手时才由 setVolume 落盘 */
+    previewVolume(volume: number): void {
+        const next = normalizeVolume(volume);
+        if (next === this.#volume) {
+            return;
+        }
+        this.#volume = next;
+        publishVolume(next);
+        this.#applyVolume();
+    }
+
+    /**
+     * 下发音量到引擎：同一时刻只有一条链，链里每次下发前重读 #volume
+     *
+     * 拖动时 onChange 每移动一点就来一次，逐次 await 会在手势期间堆出一串桥调用；
+     * 这里只保证「最后一次一定到达」，中间值顺次被最新值取代——听觉上没有差别
+     */
+    #applyVolume(): void {
+        if (this.#volumeApplying) {
+            return;
+        }
+        this.#volumeApplying = true;
+        this.#pushVolume().catch(() => undefined);
+    }
+
+    /** 音量下发循环（#applyVolume 的实体）：每次下发前重读 #volume，值没变即收束 */
+    async #pushVolume(): Promise<void> {
+        try {
+            let applied = -1;
+            while (applied !== this.#volume) {
+                applied = this.#volume;
+                // 桥失败静默：音量下发失败只是这次没变，下个手势值会再试
+                await this.#slots
+                    .setVolume(applied / MAX_VOLUME)
+                    .catch(() => undefined);
+            }
+        } finally {
+            this.#volumeApplying = false;
+        }
+    }
+
     // —— 查询 ——
 
     isCurrent(ref: MediaRef): boolean {
@@ -504,6 +569,10 @@ export class Player implements IPlayer {
 
     getPlaybackRate(): number {
         return this.#playbackRate;
+    }
+
+    getVolume(): number {
+        return this.#volume;
     }
 
     // —— 事件订阅 ——
@@ -593,6 +662,12 @@ export class Player implements IPlayer {
 
         if (restored.playbackRate !== 1) {
             await this.#slots.setRate(restored.playbackRate);
+        }
+        // 音量与倍率同理：排在载入之前，恢复出来的会话第一次出声就是用户上次设定的音量
+        this.#volume = restored.volume;
+        publishVolume(restored.volume);
+        if (restored.volume !== MAX_VOLUME) {
+            this.#applyVolume();
         }
         if (!restored.currentMusic) {
             return;
@@ -926,4 +1001,5 @@ export {
     useProgress,
     useQueue,
     useRepeatMode,
+    useVolume,
 } from './hooks';
