@@ -205,17 +205,24 @@ class NativeSystemModule(private val reactContext: ReactApplicationContext) :
     /**
      * 各存储卷的根目录
      * R+ 直接问 `StorageVolume.getDirectory()`（未挂载的卷返回 null，自然被过滤）；
-     * R 以前无该 API，改从本应用私有目录 `<卷根>/Android/data/<pkg>/files` 反推卷根
-     * —— 每个可用卷各一个、免权限，是该版本区间唯一可靠的卷根来源
+     * R 以前没有该 API，但卷本身从 API 24 起就由 `getStorageVolumes()` 报出，路径只能反射取
+     * （`getPathFile()` / `getPath()`，与车机那套 SafUtil 同一办法）；
+     * 两条都拿不到时才退回「从本应用私有目录反推卷根」
+     *
+     * 为什么不能只靠私有目录反推：车机挂的 U 盘（`/storage/usb0`、`/mnt/usb`）上不会有
+     * `<卷根>/Android/data/<pkg>/files`，反推一条也拿不到，全盘扫描因此看不见那支盘
      */
     private fun volumeDirectories(): List<VolumeRoot> {
         val sm = reactContext.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
             ?: return emptyList()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return sm.storageVolumes.mapNotNull { v ->
-                v.directory?.let { VolumeRoot(it, v, mountedByOrigin = false) }
-            }
+        val fromVolumes = sm.storageVolumes.mapNotNull { volume ->
+            val dir = storageVolumeDirectory(volume) ?: return@mapNotNull null
+            VolumeRoot(dir, volume, mountedByOrigin = false)
         }
+        if (fromVolumes.isNotEmpty() || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return fromVolumes
+        }
+        // 兜底：连卷都没问出来（极旧 / 定制 ROM），沿用私有目录反推
         return ContextCompat.getExternalFilesDirs(reactContext, null)
             .filterNotNull()
             .mapNotNull { filesDir ->
@@ -224,6 +231,25 @@ class NativeSystemModule(private val reactContext: ReactApplicationContext) :
                 val volume = runCatching { sm.getStorageVolume(filesDir) }.getOrNull()
                 VolumeRoot(root, volume, mountedByOrigin = true)
             }
+    }
+
+    /** 卷根目录：R+ 走公开的 `getDirectory()`；之前只有隐藏的 `getPathFile()` / `getPath()`，反射取 */
+    private fun storageVolumeDirectory(volume: StorageVolume): File? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return volume.directory
+        }
+        runCatching {
+            StorageVolume::class.java
+                .getMethod("getPathFile")
+                .invoke(volume) as? File
+        }.getOrNull()?.let { return it }
+        return runCatching {
+            StorageVolume::class.java
+                .getMethod("getPath")
+                .invoke(volume)
+                .let { it as? String }
+                ?.let(::File)
+        }.getOrNull()
     }
 
     /** 从 `<卷根>/Android/data/<pkg>/files` 截出卷根；不含该段（非预期布局）则弃用该项 */
